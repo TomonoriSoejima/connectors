@@ -15,6 +15,7 @@ import requests.exceptions
 import smbclient
 import winrm
 from smbprotocol.exceptions import (
+    SMBAuthenticationError,
     SMBConnectionClosed,
     SMBException,
     SMBOSError,
@@ -690,10 +691,11 @@ class NASDataSource(BaseDataSource):
                     file_descriptor=file.fd, info=SECURITY_INFO_DACL
                 )
                 return descriptor.get_dacl()["aces"]
-        except SMBOSError as error:
+        except (SMBOSError, SMBAuthenticationError) as error:
             self._logger.error(
-                f"Cannot read the contents of file on path:{file_path}. Error {error}"
+                f"Cannot read permissions for file on path:{file_path}. Error {error}"
             )
+            return None
 
     def _dls_enabled(self):
         if (
@@ -822,22 +824,28 @@ class NASDataSource(BaseDataSource):
 
         allow_permissions = []
         deny_permissions = []
-        if file_type == "file":
-            list_permissions = await asyncio.to_thread(
-                self.list_file_permission,
-                file_path=file_path,
-                file_type="file",
-                mode="rb",
-                access=FilePipePrinterAccessMask.READ_CONTROL,
+        try:
+            if file_type == "file":
+                list_permissions = await asyncio.to_thread(
+                    self.list_file_permission,
+                    file_path=file_path,
+                    file_type="file",
+                    mode="rb",
+                    access=FilePipePrinterAccessMask.READ_CONTROL,
+                )
+            else:
+                list_permissions = await asyncio.to_thread(
+                    self.list_file_permission,
+                    file_path=file_path,
+                    file_type="dir",
+                    mode="br",
+                    access=DirectoryAccessMask.READ_CONTROL,
+                )
+        except Exception as error:
+            self._logger.warning(
+                f"Failed to get permissions for {file_type} at path:{file_path}. Skipping permissions for this file. Error: {error}"
             )
-        else:
-            list_permissions = await asyncio.to_thread(
-                self.list_file_permission,
-                file_path=file_path,
-                file_type="dir",
-                mode="br",
-                access=DirectoryAccessMask.READ_CONTROL,
-            )
+            return [], []
         for permission in list_permissions or []:
             # Access mask indicates specific permission within an ACE, such as read in deny ACE.
             mask = permission["mask"].value
